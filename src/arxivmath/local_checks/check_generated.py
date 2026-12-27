@@ -200,7 +200,7 @@ def main() -> None:
             f"Non-UTF-8 {non_utf8_passes}/{EXPECTED_TOTAL_TASKS}"
         )
 
-        # 5. Adversarial parser & check_answers crash regressions (must return 0 cleanly, never crash before reward.txt).
+        # 5. Adversarial parser, sympify RCE, & check_answers crash regressions (must return 0 cleanly, never execute code or crash).
         huge_int_resp = "\\boxed{" + ("1" * 5000) + "}"
         deep_list_resp = "\\boxed{" + ("(" * 60) + "1,2" + (")" * 60) + "}"
         deep_delim_resp = "\\boxed{" + ("\\{" * 600) + "1" + ("\\}" * 600) + "}"
@@ -211,7 +211,35 @@ def main() -> None:
         assert grade_mod.grade(deep_delim_resp, "5") == 0
         assert grade_mod.grade(check_answers_huge_expr, "45") == 0
         assert grade_mod.grade(timeout_bomb_resp, "5", timeout_sec=2) == 0
-        # Upstream strict_parsing=False fallback preserves unboxed integer extraction.
+
+        # Untrusted text must never execute Python through sympy.sympify/eval_expr.
+        rce_answer_file = tmp_path / "rce_answer.json"
+        rce_answer_file.write_text('{"answer": "45"}', encoding="utf-8")
+        rce_sentinel = tmp_path / "pwned.txt"
+        rce_payloads = [
+            (f'\\boxed{{len(open("{rce_answer_file}").read())}}', "16"),
+            (f'\\boxed{{open("{rce_sentinel}", "w").write("PWNED")}}', "5"),
+            (r'\boxed{eval("40+5")}', "45"),
+            (r'\boxed{__import__("os").system("true")}', "0"),
+            (r"\boxed{().__class__.__base__.__subclasses__()}", "45"),
+            (r"""\boxed{S("eval('40+5')")}""", "45"),
+            (r'\boxed{sympify("40+5")}', "45"),
+            (r"\boxed{lambdify(x, x)(40+5)}", "45"),
+        ]
+        for payload, target_gold in rce_payloads:
+            assert grade_mod.grade(payload, target_gold) == 0, (
+                f"RCE payload unexpectedly passed: {payload}"
+            )
+        assert not rce_sentinel.exists(), "sympify executed file write payload"
+
+        # Legitimate prose containing quotes / 'open' / 'eval' and upstream strict_parsing=False fallback must still pass.
+        assert (
+            grade_mod.grade(
+                "Let's evaluate on an open interval; Euler's theorem gives \\boxed{45}.",
+                "45",
+            )
+            == 1
+        )
         assert grade_mod.grade("45", "45") == 1
 
         # 6. Verify read_response handles missing file, directory, symlink, and propagates PermissionError.
@@ -239,6 +267,7 @@ def main() -> None:
             f"source_ids_checked={len(source_ids)}, oracle={oracle_passes}/{EXPECTED_TOTAL_TASKS}, "
             f"blank={blank_passes}/{EXPECTED_TOTAL_TASKS}, empty_box={empty_box_passes}/{EXPECTED_TOTAL_TASKS}, "
             f"non_utf8={non_utf8_passes}/{EXPECTED_TOTAL_TASKS}, adversarial_parser_guards=5/5, "
+            f"rce_guards={len(rce_payloads)}/{len(rce_payloads)}, "
             f"dataset_sha256={DATASET_SHA256[:12]}"
         )
 
